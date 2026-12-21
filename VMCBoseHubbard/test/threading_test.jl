@@ -23,7 +23,7 @@ function serial_samples(sys, wf, n_max; seed, num_walkers, num_MC_steps, num_equ
             if n[from] > 0 && n[to] < n_max && from != to
                 ratio = wf isa GutzwillerWavefunction ?
                     VMC.log_acceptance_ratio_gutzwiller(n, from, to, wf) :
-                    VMC.log_acceptance_ratio_jastrow(n, from, to, wf, shells)
+                    VMC.log_acceptance_ratio_jastrow(n, from, to, wf, shells, sys.lattice.neighbors)
                 if isfinite(ratio) && log(rand(rngs[i])) < ratio
                     n[from] -= 1
                     n[to] += 1
@@ -38,6 +38,13 @@ function serial_samples(sys, wf, n_max; seed, num_walkers, num_MC_steps, num_equ
                     O = wf isa GutzwillerWavefunction ?
                         [VMC.logpsi_derivative_gutzwiller(n)] :
                         VMC.logpsi_derivatives_jastrow(n, sys.lattice)
+                    if wf isa JastrowWavefunction && wf.dh_binding !== nothing
+                        neighbors = sys.lattice.neighbors
+                        isolated = sum((n[j] == 0 && all(n[k] != 2 for k in neighbors[j])) ||
+                                       (n[j] == 2 && all(n[k] != 0 for k in neighbors[j]))
+                                       for j in eachindex(n))
+                        push!(O, isolated)
+                    end
                     corr = VMC.local_density_density_correlation(n, sys.lattice)
                     push!(samples, (; E, T, V, O, corr))
                 end
@@ -105,9 +112,9 @@ function threading_snapshot()
     results = Any[]
     for lattice in (Lattice1D(6), Lattice2D(3, 3))
         sys = System(1.0, 3.0, length(lattice.neighbors), lattice)
-        wavefunctions = (GutzwillerWavefunction(0.7, 3),
-                         JastrowWavefunction(collect(range(0.2, 0.0;
-                             length = length(lattice_shell_distances(lattice))))))
+        v = collect(range(0.2, 0.0; length = length(lattice_shell_distances(lattice))))
+        wavefunctions = (GutzwillerWavefunction(0.7, 3), JastrowWavefunction(v),
+                         JastrowWavefunction(v, -0.3))
         for wf in wavefunctions
             for num_walkers in (1, 3, 7)
                 io = IOBuffer()
@@ -137,9 +144,9 @@ else
     @testset "serial reference and block semantics" begin
         for lattice in (Lattice1D(6), Lattice2D(3, 3))
             sys = System(1.0, 3.0, length(lattice.neighbors), lattice)
-            for wf in (GutzwillerWavefunction(0.7, 3),
-                       JastrowWavefunction(collect(range(0.2, 0.0;
-                           length = length(lattice_shell_distances(lattice))))))
+            v = collect(range(0.2, 0.0; length = length(lattice_shell_distances(lattice))))
+            for wf in (GutzwillerWavefunction(0.7, 3), JastrowWavefunction(v),
+                       JastrowWavefunction(v, -0.3))
                 for walkers in (1, 3, 7)
                     check_serial_reference(sys, wf, walkers)
                 end

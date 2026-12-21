@@ -4,6 +4,7 @@ using VMCBoseHubbard
 
 include("configuration_history_test.jl")
 include("threading_test.jl")
+include("doublon_holon_test.jl")
 
 @testset "optimizer convergence helpers" begin
     @test VMCBoseHubbard.snr_vector([0.0, 2.0, 2.0], [1.0, 1.0, 0.0]) == [0.0, 2.0, Inf]

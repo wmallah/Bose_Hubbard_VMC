@@ -286,10 +286,10 @@ Output:
 Author: GPT-6.1 Sol
 Last Modified: 12/17/2026
 """
-_move_ratio(n, from, to, wf::GutzwillerWavefunction, shells) =
+_move_ratio(n, from, to, wf::GutzwillerWavefunction, shells, neighbors) =
     log_acceptance_ratio_gutzwiller(n, from, to, wf)
-_move_ratio(n, from, to, wf::JastrowWavefunction, shells) =
-    log_acceptance_ratio_jastrow(n, from, to, wf, shells)
+_move_ratio(n, from, to, wf::JastrowWavefunction, shells, neighbors) =
+    log_acceptance_ratio_jastrow(n, from, to, wf, shells, neighbors)
 
 
 """
@@ -324,7 +324,11 @@ function _measure_sample!(buffer, slot, n, wf::JastrowWavefunction, sys, n_max, 
     E, T, V = local_energy_jastrow(n, sys, n_max, wf, shells)
     buffer.energy[:, slot] .= (E, T, V)
     if isfinite(E)
-        buffer.derivatives[:, slot] .= _logpsi_derivatives_jastrow(n, shells)
+        derivatives = _logpsi_derivatives_jastrow(n, shells)
+        buffer.derivatives[1:length(derivatives), slot] .= derivatives
+        if wf.dh_binding !== nothing
+            buffer.derivatives[end, slot] = doublon_holon_count(n, sys.lattice.neighbors)
+        end
     end
 end
 
@@ -363,7 +367,7 @@ function _sample_walker_batch!(buffer, i, walkers, rngs, sys, wf, n_max,
         from = rand(rng, eachindex(n))
         to = rand(rng, sys.lattice.neighbors[from])
         if n[from] > 0 && n[to] < n_max && from != to
-            log_ratio = _move_ratio(n, from, to, wf, shells)
+            log_ratio = _move_ratio(n, from, to, wf, shells, sys.lattice.neighbors)
             if isfinite(log_ratio) && log(rand(rng)) < log_ratio
                 n[from] -= 1
                 n[to] += 1
@@ -690,9 +694,9 @@ function MC_integration(sys::System,
     shell_indices = lattice_shell_indices(sys.lattice)
     shell_pair_counts = _nonzero_shell_pair_counts(shell_indices)
     correlation_shell_count = length(shell_pair_counts)
-    Nv = length(wf.vr)
+    Nv = length(wf.vr) + (wf.dh_binding === nothing ? 0 : 1)
     shell_count = maximum(shell_indices)
-    Nv == shell_count ||
+    length(wf.vr) == shell_count ||
         throw(DimensionMismatch("Jastrow parameter count must match the lattice distance-shell count"))
     buffer = _measurement_buffer(num_walkers, num_MC_steps, num_equil_steps, block_size,
                                  Nv, final_run ? correlation_shell_count : 0,

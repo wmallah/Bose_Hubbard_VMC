@@ -52,10 +52,11 @@ function log_acceptance_ratio_jastrow(
     from_site::Int,
     to_site::Int,
     ψ::JastrowWavefunction,
-    shell_indices::Matrix{Int}
+    shell_indices::Matrix{Int},
+    neighbors::Union{Nothing,Vector{Vector{Int}}} = nothing,
 )
 
-    Δlogpsi = compute_delta_logpsi_jastrow(n, from_site, to_site, ψ, shell_indices)
+    Δlogpsi = compute_delta_logpsi_jastrow(n, from_site, to_site, ψ, shell_indices, neighbors)
     log_ratio = 2.0 * Δlogpsi + log(n[from_site]) - log(n[to_site] + 1)
 
     return log_ratio

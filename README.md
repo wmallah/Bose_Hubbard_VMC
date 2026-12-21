@@ -117,9 +117,15 @@ julia --project=VMCBoseHubbard VMCBoseHubbard/main.jl --help
   Optimization blocks should span multiple correlated Monte Carlo sweeps. The
   CLI default is 5000 completed samples, which is 50 sweeps with the default 100
   walkers. Increase `--opt-block-size` for larger systems if successive blocks
-  remain strongly correlated. Jastrow parameters are projected to mean zero
-  after every update because a uniform shift is an unobservable normalization
-  constant in the canonical ensemble.
+  remain strongly correlated. Jastrow parameters are gauge-fixed by subtracting
+  the final shell potential after each update.
+
+  The library optionally supports the isolated doublon-holon factor of
+  [Capello et al.](https://arxiv.org/abs/cond-mat/0611306):
+  `JastrowWavefunction(vr, g)` adds `g` times the number of isolated holes and
+  doublons to the log wavefunction, with `g` optimized alongside `vr`.
+  `JastrowWavefunction(vr)` retains the original two-body ansatz. This option is
+  currently available through the Julia API, not the standalone VMC CLI.
 
 ### Automatic CPU threading and reproducibility
 

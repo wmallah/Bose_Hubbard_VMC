@@ -30,7 +30,8 @@ Output:
 Author: Will Mallah
 Last Modified: 12/17/2026
 """
-flatten_params(wf::JastrowWavefunction)    = copy(wf.vr)
+flatten_params(wf::JastrowWavefunction) =
+    wf.dh_binding === nothing ? copy(wf.vr) : [wf.vr; wf.dh_binding]
 
 
 """
@@ -69,8 +70,9 @@ Output:
 Author: Will Mallah
 Last Modified: 12/17/2026
 """
-function unflatten_params(v::Vector{<:Real}, ::JastrowWavefunction, ::Int)
-    return JastrowWavefunction(v)
+function unflatten_params(v::Vector{<:Real}, wf::JastrowWavefunction, ::Int)
+    return wf.dh_binding === nothing ? JastrowWavefunction(v) :
+           JastrowWavefunction(v[1:end-1], v[end])
 end
 
 
@@ -226,7 +228,7 @@ Input:
     - η: Learning rate for gradient descent updates.
     - η_decay: Multiplicative learning-rate decay applied after each update.
     - λ: Diagonal regularization of the quantum geometric tensor S.
-    - max_step: Hard clip on the RMS applied step.
+    - max_step: Hard clip on the Euclidean norm of the applied step.
     - num_walkers: Number of Monte Carlo walkers.
     - num_MC_steps: Number of Monte Carlo steps per iteration.
     - num_equil_steps: Number of equilibration steps before measurement.
@@ -243,10 +245,7 @@ Input:
     - rng: Random number generator for Monte Carlo sampling.
 
 Output:
-    - A named tuple containing the optimization history, energy history, energy error history, and quality history.
-    - The final convergence status as a boolean.
-    - The final energy and its error if available.
-    - The final quality flag indicating if the last iteration met the required criteria.
+    - The optimized wavefunction and per-iteration history.
 
 Author: Will Mallah & GPT-6.1 Sol
 Last Modified: 12/17/2026
@@ -378,6 +377,7 @@ function optimize_SR(sys::System,
             learning_rate  = η,
             energy         = E,
             sem_energy     = err,
+            acceptance_ratio = result.acceptance_ratio,
             gradient       = copy(g),
             snr            = copy(snr),
             predicted_drop = predicted_drop,
