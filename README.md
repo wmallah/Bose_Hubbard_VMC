@@ -50,6 +50,13 @@ specific occupations, not all particle excesses above unit filling.
 Both options are specific to the Jastrow `MC_integration` method; they do not
 change the optimizer's default walker initialization.
 
+For per-walker diagnostics, pass `walker_diagnostics` as an IO and optionally
+set `walker_block_steps` (default 1000). Each tab-separated row reports one
+walker's step range, mean local energy, hole and doublon densities, and
+accepted fraction. The run must use zero equilibration steps and a positive
+length divisible by the block length, so the file includes the initial transient.
+Non-finite energies cause an error rather than silently shortening a block.
+
 ### Command Lines Options
 ```bash
   -L, --length L:                                       Size of 1D lattice (type: Int64)

@@ -21,6 +21,7 @@ function serial_samples(sys, wf, n_max; seed, num_walkers, num_MC_steps, num_equ
     for step in 1:num_MC_steps
         for i in 1:num_walkers
             n = walkers[i]
+            move_accepted = false
             from = rand(rngs[i], 1:M)
             to = rand(rngs[i], sys.lattice.neighbors[from])
             if n[from] > 0 && n[to] < n_max && from != to
@@ -31,6 +32,7 @@ function serial_samples(sys, wf, n_max; seed, num_walkers, num_MC_steps, num_equ
                     n[from] -= 1
                     n[to] += 1
                     accepted += 1
+                    move_accepted = true
                 end
             end
             if step > num_equil_steps
@@ -50,7 +52,7 @@ function serial_samples(sys, wf, n_max; seed, num_walkers, num_MC_steps, num_equ
                     end
                     corr = VMC.local_density_density_correlation(n, sys.lattice)
                     holes, doublons = count(==(0), n) / M, count(==(2), n) / M
-                    push!(samples, (; E, T, V, O, corr, holes, doublons))
+                    push!(samples, (; E, T, V, O, corr, holes, doublons, move_accepted))
                 end
             end
             i == 1 && push!(snapshots, copy(n))
@@ -143,12 +145,13 @@ function threading_snapshot()
     sys = System(1.0, 3.0, 6, lattice)
     wf = JastrowWavefunction([0.3, 0.2, 0.1, 0.0], -0.2)
     initial = hcat([1, 1, 1, 1, 1, 1], [2, 0, 1, 1, 1, 1], [0, 2, 0, 2, 1, 1])
-    diagnostics = IOBuffer()
+    diagnostics, walker_diagnostics = IOBuffer(), IOBuffer()
     result = MC_integration(sys, wf, 3; num_walkers=3, num_MC_steps=80, num_equil_steps=0,
                             block_size=20, initial_configurations=initial,
-                            block_diagnostics=diagnostics, rng=Xoshiro(123))
+                            block_diagnostics=diagnostics, walker_diagnostics,
+                            walker_block_steps=10, rng=Xoshiro(123))
     push!(results, (Tuple(getfield(result, f) for f in fieldnames(VMCResults)),
-                    String(take!(diagnostics))))
+                    String(take!(diagnostics)), String(take!(walker_diagnostics))))
     return results
 end
 
@@ -204,10 +207,11 @@ else
             samples, snapshots, accepted = serial_samples(
                 sys, wf, 3; seed=123, num_walkers=3, num_MC_steps=80, num_equil_steps=0,
                 initial_configurations=initial)
-            diagnostics, history = IOBuffer(), IOBuffer()
+            diagnostics, history, walker_diagnostics = IOBuffer(), IOBuffer(), IOBuffer()
             r = MC_integration(sys, wf, 3; num_walkers=3, num_MC_steps=80, num_equil_steps=0,
                                block_size=20, initial_configurations=initial,
                                block_diagnostics=diagnostics, configuration_history=history,
+                               walker_diagnostics, walker_block_steps=10,
                                rng=Xoshiro(123))
             @test initial == before
             @test r.acceptance_ratio == accepted / 240
@@ -219,6 +223,27 @@ else
             @test [row[2] for row in parsed] ≈ [mean(s.E for s in b) for b in blocks]
             @test [row[3] for row in parsed] ≈ [mean(s.holes for s in b) for b in blocks]
             @test [row[4] for row in parsed] ≈ [mean(s.doublons for s in b) for b in blocks]
+            walker_rows = split(chomp(String(take!(walker_diagnostics))), '\n')
+            @test walker_rows[1] == "walker\tfirst_step\tlast_step\tenergy\thole_density\tdoublon_density\tacceptance_ratio"
+            @test length(walker_rows) == 1 + 8 * 3
+            for block in 1:8, walker in 1:3
+                row = parse.(Float64, split(walker_rows[2 + (block - 1) * 3 + walker - 1], '\t'))
+                subset = [samples[(step - 1) * 3 + walker] for step in (10 * block - 9):(10 * block)]
+                @test row[1:3] == [walker, 10 * block - 9, 10 * block]
+                @test row[4:7] ≈ [mean(s.E for s in subset), mean(s.holes for s in subset),
+                                  mean(s.doublons for s in subset), mean(s.move_accepted for s in subset)]
+            end
+            without_walker_diagnostics = MC_integration(
+                sys, wf, 3; num_walkers=3, num_MC_steps=80, num_equil_steps=0,
+                block_size=20, initial_configurations=initial, rng=Xoshiro(123))
+            @test all(isequal(getfield(r, f), getfield(without_walker_diagnostics, f))
+                      for f in fieldnames(VMCResults))
+            @test_throws ArgumentError MC_integration(sys, wf, 3; num_walkers=3,
+                num_MC_steps=80, num_equil_steps=1, walker_diagnostics=IOBuffer(), walker_block_steps=10)
+            @test_throws ArgumentError MC_integration(sys, wf, 3; num_walkers=3,
+                num_MC_steps=80, num_equil_steps=0, walker_diagnostics=IOBuffer(), walker_block_steps=0)
+            @test_throws ArgumentError MC_integration(sys, wf, 3; num_walkers=3,
+                num_MC_steps=81, num_equil_steps=0, walker_diagnostics=IOBuffer(), walker_block_steps=10)
             @test parse.(Int, split(split(chomp(String(take!(history))), '\n')[2], ','))[2:end] == snapshots[1]
             @test_throws DimensionMismatch MC_integration(sys, wf, 3; num_walkers=2, initial_configurations=initial)
             invalid = copy(initial); invalid[1, 1] = -1

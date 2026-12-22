@@ -253,10 +253,13 @@ Description:
     merged deterministically without making block definitions depend on threads.
 """
 function _measurement_buffer(num_walkers, num_MC_steps, num_equil_steps, block_size,
-                             num_params, num_corr, num_sites, save_history, save_defects=false)
+                             num_params, num_corr, num_sites, save_history, save_defects=false,
+                             step_alignment=0)
 
     # Bound temporary storage independently of run length and thread count.
     steps = min(64, max(1, fld(8192, num_walkers)))
+    # Keep batch boundaries aligned with per-walker diagnostic blocks.
+    step_alignment > 0 && (steps = gcd(steps, step_alignment))
     samples = steps * num_walkers
     return (;
         steps,
@@ -666,6 +669,8 @@ Input:
     - configuration_metadata: Metadata dictionary for configuration history (default: empty Dict).
     - initial_configurations: Optional site-by-walker occupation matrix.
     - block_diagnostics: Optional IO for per-block energy and hole/doublon densities.
+    - walker_diagnostics: Optional IO for per-walker energy, defect and acceptance blocks.
+    - walker_block_steps: Steps per walker diagnostic block (default: 1000).
     - rng: Random number generator (default: Random.default_rng()).
 
 Output:
@@ -680,6 +685,8 @@ Description:
     walker streams; seeded results are identical across thread counts in the same
     Julia/numerical environment, but differ from the legacy serial random stream.
     `block_size` counts valid samples in step-then-walker order, not steps per thread.
+    Walker diagnostics require zero equilibration steps and a positive run length
+    divisible by `walker_block_steps`; they include the initial transient.
     The caller's RNG advances deterministically and must not be shared concurrently.
 """
 function MC_integration(sys::System,
@@ -694,9 +701,16 @@ function MC_integration(sys::System,
                         configuration_metadata::AbstractDict{String,String} = Dict{String,String}(),
                         initial_configurations::Union{Nothing,AbstractMatrix{<:Integer}} = nothing,
                         block_diagnostics::Union{Nothing,IO} = nothing,
+                        walker_diagnostics::Union{Nothing,IO} = nothing,
+                        walker_block_steps::Int = 1000,
                         rng::AbstractRNG = Random.default_rng())
 
     _validate_mc_parameters(num_walkers, num_MC_steps, num_equil_steps, block_size)
+    if walker_diagnostics !== nothing
+        walker_block_steps > 0 && num_MC_steps > 0 &&
+            num_equil_steps == 0 && num_MC_steps % walker_block_steps == 0 ||
+            throw(ArgumentError("walker diagnostics require zero equilibration and a positive run length divisible by walker_block_steps"))
+    end
 
     M  = length(sys.lattice.neighbors)
     N  = sys.N
@@ -717,7 +731,9 @@ function MC_integration(sys::System,
     end
     buffer = _measurement_buffer(num_walkers, num_MC_steps, num_equil_steps, block_size,
                                  Nv, final_run ? correlation_shell_count : 0,
-                                 M, configuration_history !== nothing, block_diagnostics !== nothing)
+                                 M, configuration_history !== nothing,
+                                 block_diagnostics !== nothing || walker_diagnostics !== nothing,
+                                 walker_diagnostics === nothing ? 0 : walker_block_steps)
     rngs = [Xoshiro(rand(rng, UInt64)) for _ in 1:num_walkers]
 
     configuration_history !== nothing && num_walkers < 1 &&
@@ -726,6 +742,8 @@ function MC_integration(sys::System,
               [initialize_walker(ground_state_configuration(N, M, n_max)) for _ in 1:num_walkers] :
               [initialize_walker(Int.(@view initial_configurations[:, i])) for i in 1:num_walkers]
     block_diagnostics !== nothing && println(block_diagnostics, "block\tenergy\thole_density\tdoublon_density")
+    walker_diagnostics !== nothing &&
+        println(walker_diagnostics, "walker\tfirst_step\tlast_step\tenergy\thole_density\tdoublon_density\tacceptance_ratio")
     if configuration_history !== nothing
         write_configuration_history_header(
             configuration_history, M, configuration_metadata
@@ -754,6 +772,11 @@ function MC_integration(sys::System,
     used_sum_EO = zeros(Float64, Nv)
     used_sum_density_density_corr = zeros(Float64, correlation_shell_count)
     num_samples_used = 0;  num_accepted_moves = 0;  num_failed_moves = 0
+    diagnostic_count = walker_diagnostics === nothing ? 0 : num_walkers
+    walker_energy = zeros(diagnostic_count)
+    walker_holes = zeros(Int, diagnostic_count)
+    walker_doublons = zeros(Int, diagnostic_count)
+    walker_accepted = zeros(Int, diagnostic_count)
 
     # ── Monte Carlo loop ──────────────────────────────────────────────────────
     @showprogress enabled=true desc="Running Jastrow VMC..." for first_step in 1:buffer.steps:num_MC_steps
@@ -763,6 +786,7 @@ function MC_integration(sys::System,
         accepted = sum(buffer.accepted)
         num_accepted_moves += accepted
         num_failed_moves += (last_step - first_step + 1) * num_walkers - accepted
+        walker_diagnostics !== nothing && (walker_accepted .+= buffer.accepted)
         for step in first_step:last_step, walker_index in 1:num_walkers
             offset = step - first_step + 1
             if configuration_history !== nothing && walker_index == 1
@@ -772,6 +796,12 @@ function MC_integration(sys::System,
             # ── Measurements ─────────────────────────────────────────────────
             if step > num_equil_steps
                 E, T, V = @view buffer.energy[:, slot]
+                if walker_diagnostics !== nothing
+                    isfinite(E) || error("Non-finite energy in walker diagnostics at step $step, walker $walker_index.")
+                    walker_energy[walker_index] += E
+                    walker_holes[walker_index] += buffer.defects[1, slot]
+                    walker_doublons[walker_index] += buffer.defects[2, slot]
+                end
                 if isfinite(E)
                     O = @view buffer.derivatives[:, slot]
 
@@ -817,6 +847,17 @@ function MC_integration(sys::System,
                     end
                 end
             end
+        end
+        if walker_diagnostics !== nothing && last_step % walker_block_steps == 0
+            for i in 1:num_walkers
+                println(walker_diagnostics, i, '\t', last_step - walker_block_steps + 1, '\t',
+                        last_step, '\t', walker_energy[i] / walker_block_steps, '\t',
+                        walker_holes[i] / (walker_block_steps * M), '\t',
+                        walker_doublons[i] / (walker_block_steps * M), '\t',
+                        walker_accepted[i] / walker_block_steps)
+            end
+            fill!(walker_energy, 0); fill!(walker_holes, 0)
+            fill!(walker_doublons, 0); fill!(walker_accepted, 0)
         end
     end
 
