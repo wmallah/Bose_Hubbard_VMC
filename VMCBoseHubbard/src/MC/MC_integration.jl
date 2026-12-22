@@ -253,7 +253,7 @@ Description:
     merged deterministically without making block definitions depend on threads.
 """
 function _measurement_buffer(num_walkers, num_MC_steps, num_equil_steps, block_size,
-                             num_params, num_corr, num_sites, save_history)
+                             num_params, num_corr, num_sites, save_history, save_defects=false)
 
     # Bound temporary storage independently of run length and thread count.
     steps = min(64, max(1, fld(8192, num_walkers)))
@@ -263,6 +263,7 @@ function _measurement_buffer(num_walkers, num_MC_steps, num_equil_steps, block_s
         energy = Matrix{Float64}(undef, 3, samples),
         derivatives = Matrix{Float64}(undef, num_params, samples),
         correlations = zeros(num_corr, samples),
+        defects = Matrix{Int}(undef, save_defects ? 2 : 0, samples),
         accepted = zeros(Int, num_walkers),
         history = Matrix{Int}(undef, save_history ? num_sites : 0, steps),
     )
@@ -324,6 +325,10 @@ function _measure_sample!(buffer, slot, n, wf::JastrowWavefunction, sys, n_max, 
     E, T, V = local_energy_jastrow(n, sys, n_max, wf, shells)
     buffer.energy[:, slot] .= (E, T, V)
     if isfinite(E)
+        if size(buffer.defects, 1) != 0
+            buffer.defects[1, slot] = count(==(0), n)
+            buffer.defects[2, slot] = count(==(2), n)
+        end
         derivatives = _logpsi_derivatives_jastrow(n, shells)
         buffer.derivatives[1:length(derivatives), slot] .= derivatives
         if wf.dh_binding !== nothing
@@ -659,6 +664,8 @@ Input:
     - block_size: Size of measurement blocks for error estimation (default: 200).
     - configuration_history: IO object for writing configuration history (default: nothing).
     - configuration_metadata: Metadata dictionary for configuration history (default: empty Dict).
+    - initial_configurations: Optional site-by-walker occupation matrix.
+    - block_diagnostics: Optional IO for per-block energy and hole/doublon densities.
     - rng: Random number generator (default: Random.default_rng()).
 
 Output:
@@ -685,6 +692,8 @@ function MC_integration(sys::System,
                         block_size      ::Int = 200,
                         configuration_history::Union{Nothing,IO} = nothing,
                         configuration_metadata::AbstractDict{String,String} = Dict{String,String}(),
+                        initial_configurations::Union{Nothing,AbstractMatrix{<:Integer}} = nothing,
+                        block_diagnostics::Union{Nothing,IO} = nothing,
                         rng::AbstractRNG = Random.default_rng())
 
     _validate_mc_parameters(num_walkers, num_MC_steps, num_equil_steps, block_size)
@@ -698,15 +707,25 @@ function MC_integration(sys::System,
     shell_count = maximum(shell_indices)
     length(wf.vr) == shell_count ||
         throw(DimensionMismatch("Jastrow parameter count must match the lattice distance-shell count"))
+    if initial_configurations !== nothing
+        size(initial_configurations) == (M, num_walkers) ||
+            throw(DimensionMismatch("initial configurations must have one column per walker and one row per site"))
+        all(n -> 0 <= n <= n_max, initial_configurations) ||
+            throw(ArgumentError("initial occupations must be between zero and n_max"))
+        all(i -> sum(@view initial_configurations[:, i]) == N, 1:num_walkers) ||
+            throw(ArgumentError("each initial configuration must contain N particles"))
+    end
     buffer = _measurement_buffer(num_walkers, num_MC_steps, num_equil_steps, block_size,
                                  Nv, final_run ? correlation_shell_count : 0,
-                                 M, configuration_history !== nothing)
+                                 M, configuration_history !== nothing, block_diagnostics !== nothing)
     rngs = [Xoshiro(rand(rng, UInt64)) for _ in 1:num_walkers]
 
     configuration_history !== nothing && num_walkers < 1 &&
         throw(ArgumentError("Configuration history requires at least one walker"))
-    walkers = [initialize_walker(ground_state_configuration(N, M, n_max))
-               for _ in 1:num_walkers]
+    walkers = initial_configurations === nothing ?
+              [initialize_walker(ground_state_configuration(N, M, n_max)) for _ in 1:num_walkers] :
+              [initialize_walker(Int.(@view initial_configurations[:, i])) for i in 1:num_walkers]
+    block_diagnostics !== nothing && println(block_diagnostics, "block\tenergy\thole_density\tdoublon_density")
     if configuration_history !== nothing
         write_configuration_history_header(
             configuration_history, M, configuration_metadata
@@ -716,6 +735,7 @@ function MC_integration(sys::System,
 
     # ── Block accumulators ────────────────────────────────────────────────────
     block_sum_E  = 0.0;  block_sum_T  = 0.0;  block_sum_V  = 0.0
+    block_sum_holes = 0; block_sum_doublons = 0
     block_sum_density_density_corr = zeros(Float64, correlation_shell_count)
     block_sum_O  = zeros(Float64, Nv)
     block_sum_OO = zeros(Float64, Nv, Nv)
@@ -756,6 +776,10 @@ function MC_integration(sys::System,
                     O = @view buffer.derivatives[:, slot]
 
                     block_sum_E  += E;  block_sum_T  += T;  block_sum_V  += V
+                    if block_diagnostics !== nothing
+                        block_sum_holes += buffer.defects[1, slot]
+                        block_sum_doublons += buffer.defects[2, slot]
+                    end
                     if final_run
                         block_sum_density_density_corr .+= @view buffer.correlations[:, slot]
                     end
@@ -768,6 +792,11 @@ function MC_integration(sys::System,
 
                     if block_count == block_size
                         push!(block_means_E,  block_sum_E  / block_size)
+                        if block_diagnostics !== nothing
+                            println(block_diagnostics, length(block_means_E), '\t', block_sum_E / block_size,
+                                    '\t', block_sum_holes / (block_size * M),
+                                    '\t', block_sum_doublons / (block_size * M))
+                        end
                         push!(block_means_T,  block_sum_T  / block_size)
                         push!(block_means_V,  block_sum_V  / block_size)
                         push!(block_means_density_density_corr,  block_sum_density_density_corr  / block_size)
@@ -781,6 +810,7 @@ function MC_integration(sys::System,
                         num_samples_used += block_size
 
                         block_sum_E  = block_sum_T = block_sum_V = 0.0
+                        block_sum_holes = block_sum_doublons = 0
                         block_sum_O .= 0.0;  block_sum_OO .= 0.0;  block_sum_EO .= 0.0
                         block_sum_density_density_corr .= 0.0
                         block_count  = 0

@@ -39,6 +39,17 @@ In order to get a quick idea of the options, which the code accepts:
 julia --project=VMCBoseHubbard VMCBoseHubbard/main.jl --help
 ```
 
+For Julia callers, Jastrow `MC_integration` optionally accepts
+`initial_configurations`, an integer matrix with sites as rows and walkers as
+columns. Each column must have the system's particle number and respect
+`n_max`; by default every walker starts from the near-uniform configuration.
+The optional `block_diagnostics` IO receives a tab-separated header and one row
+per complete measurement block: energy, hole density (`n = 0`) and doublon
+density (`n = 2`), averaged over sites and samples. These are counts of
+specific occupations, not all particle excesses above unit filling.
+Both options are specific to the Jastrow `MC_integration` method; they do not
+change the optimizer's default walker initialization.
+
 ### Command Lines Options
 ```bash
   -L, --length L:                                       Size of 1D lattice (type: Int64)

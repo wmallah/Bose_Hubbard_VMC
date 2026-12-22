@@ -6,11 +6,14 @@ using Serialization
 const VMC = VMCBoseHubbard
 
 # Independent step-major reference: no batch/scheduling helpers or accumulators.
-function serial_samples(sys, wf, n_max; seed, num_walkers, num_MC_steps, num_equil_steps)
+function serial_samples(sys, wf, n_max; seed, num_walkers, num_MC_steps, num_equil_steps,
+                        initial_configurations=nothing)
     rng = Xoshiro(seed)
     rngs = [Xoshiro(rand(rng, UInt64)) for _ in 1:num_walkers]
     M = length(sys.lattice.neighbors)
-    walkers = [VMC.ground_state_configuration(sys.N, M, n_max) for _ in 1:num_walkers]
+    walkers = initial_configurations === nothing ?
+              [VMC.ground_state_configuration(sys.N, M, n_max) for _ in 1:num_walkers] :
+              [copy(initial_configurations[:, i]) for i in 1:num_walkers]
     shells = lattice_shell_indices(sys.lattice)
     samples = NamedTuple[]
     snapshots = [copy(walkers[1])]
@@ -46,7 +49,8 @@ function serial_samples(sys, wf, n_max; seed, num_walkers, num_MC_steps, num_equ
                         push!(O, isolated)
                     end
                     corr = VMC.local_density_density_correlation(n, sys.lattice)
-                    push!(samples, (; E, T, V, O, corr))
+                    holes, doublons = count(==(0), n) / M, count(==(2), n) / M
+                    push!(samples, (; E, T, V, O, corr, holes, doublons))
                 end
             end
             i == 1 && push!(snapshots, copy(n))
@@ -135,6 +139,16 @@ function threading_snapshot()
             push!(results, (VMC.flatten_params(optimized), history))
         end
     end
+    lattice = Lattice1D(6)
+    sys = System(1.0, 3.0, 6, lattice)
+    wf = JastrowWavefunction([0.3, 0.2, 0.1, 0.0], -0.2)
+    initial = hcat([1, 1, 1, 1, 1, 1], [2, 0, 1, 1, 1, 1], [0, 2, 0, 2, 1, 1])
+    diagnostics = IOBuffer()
+    result = MC_integration(sys, wf, 3; num_walkers=3, num_MC_steps=80, num_equil_steps=0,
+                            block_size=20, initial_configurations=initial,
+                            block_diagnostics=diagnostics, rng=Xoshiro(123))
+    push!(results, (Tuple(getfield(result, f) for f in fieldnames(VMCResults)),
+                    String(take!(diagnostics))))
     return results
 end
 
@@ -180,6 +194,39 @@ else
             @test_logs (:warn, r"No valid") MC_integration(
                 sys, wf, 3; num_walkers = 1, num_MC_steps = 0,
             )
+        end
+
+        @testset "Jastrow initial configurations and block diagnostics" begin
+            sys = System(1.0, 3.0, 6, Lattice1D(6))
+            wf = JastrowWavefunction([0.3, 0.2, 0.1, 0.0], -0.2)
+            initial = hcat([1, 1, 1, 1, 1, 1], [2, 0, 1, 1, 1, 1], [0, 2, 0, 2, 1, 1])
+            before = copy(initial)
+            samples, snapshots, accepted = serial_samples(
+                sys, wf, 3; seed=123, num_walkers=3, num_MC_steps=80, num_equil_steps=0,
+                initial_configurations=initial)
+            diagnostics, history = IOBuffer(), IOBuffer()
+            r = MC_integration(sys, wf, 3; num_walkers=3, num_MC_steps=80, num_equil_steps=0,
+                               block_size=20, initial_configurations=initial,
+                               block_diagnostics=diagnostics, configuration_history=history,
+                               rng=Xoshiro(123))
+            @test initial == before
+            @test r.acceptance_ratio == accepted / 240
+            rows = split(chomp(String(take!(diagnostics))), '\n')
+            @test rows[1] == "block\tenergy\thole_density\tdoublon_density"
+            blocks = [samples[i:i+19] for i in 1:20:length(samples)]
+            parsed = [parse.(Float64, split(row, '\t')) for row in rows[2:end]]
+            @test length(parsed) == length(blocks)
+            @test [row[2] for row in parsed] ≈ [mean(s.E for s in b) for b in blocks]
+            @test [row[3] for row in parsed] ≈ [mean(s.holes for s in b) for b in blocks]
+            @test [row[4] for row in parsed] ≈ [mean(s.doublons for s in b) for b in blocks]
+            @test parse.(Int, split(split(chomp(String(take!(history))), '\n')[2], ','))[2:end] == snapshots[1]
+            @test_throws DimensionMismatch MC_integration(sys, wf, 3; num_walkers=2, initial_configurations=initial)
+            invalid = copy(initial); invalid[1, 1] = -1
+            @test_throws ArgumentError MC_integration(sys, wf, 3; num_walkers=3, initial_configurations=invalid)
+            invalid = copy(initial); invalid[1, 1] = 4
+            @test_throws ArgumentError MC_integration(sys, wf, 3; num_walkers=3, initial_configurations=invalid)
+            invalid = copy(initial); invalid[1, 1] = 0
+            @test_throws ArgumentError MC_integration(sys, wf, 3; num_walkers=3, initial_configurations=invalid)
         end
         wf = JastrowWavefunction(zeros(4))
         @test_logs (:warn, r"Only 2 completed blocks") MC_integration(
