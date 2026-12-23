@@ -113,12 +113,14 @@ Non-finite energies cause an error rather than silently shortening a block.
   ### Optimization convergence
 
   SR optimization uses Monte Carlo-aware stopping conditions. A run stops only
-  after at least ten iterations when at least four of the latest five iterations
+  after at least 20 iterations when at least four of the latest five iterations
   have no more than the allowed number of gradient components with an SNR above
-  3, the recent five energies form a plateau within their combined SEM, and the
-  applied RMS parameter step is small. The allowed count is the 5% threshold
-  rounded down, with a minimum of one for multi-parameter states; the
-  one-parameter Gutzwiller state still requires its gradient to be unresolved.
+  3, and the recent five energies form a plateau within their combined SEM.
+  The applied RMS parameter step is recorded as a diagnostic, not used as a
+  stopping condition. The allowed gradient count is the 5% threshold rounded
+  down, with a minimum of one for multi-parameter states; the one-parameter
+  Gutzwiller state still requires its gradient to be unresolved. This status
+  indicates a statistically unresolved plateau, not proof of a global minimum.
   If the hard iteration cap is reached first, the optimizer reports which
   convergence checks failed. These defaults replace the old
   all-components-at-1-sigma test, whose probability of passing decreases

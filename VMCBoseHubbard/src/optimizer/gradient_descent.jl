@@ -134,6 +134,12 @@ function max_resolved_gradient_components(num_params::Int, max_fraction::Float64
     return num_params > 1 && max_fraction > 0.0 ? max(1, allowed) : allowed
 end
 
+function convergence_criteria_met(iter::Int, min_iters::Int, energy_flat::Bool,
+                                  gradient_unresolved_hits::Int, required_hits::Int)
+    return iter >= min_iters && energy_flat &&
+           gradient_unresolved_hits >= required_hits
+end
+
 
 """
 Purpose:
@@ -236,10 +242,10 @@ Input:
     - z_grad: SNR threshold for a gradient component to be considered resolved.
     - max_resolved_fraction: Maximum allowed fraction of resolved gradient components.
     - z_energy: Multiplier for the combined SEM energy plateau threshold.
-    - step_atol: Absolute RMS applied-step tolerance.
-    - step_rtol: Relative RMS applied-step tolerance.
+    - step_atol: Absolute RMS applied-step diagnostic tolerance.
+    - step_rtol: Relative RMS applied-step diagnostic tolerance.
     - energy_window: Number of recent energies used for the plateau test.
-    - required_hits: Qualifying iterations required within the energy window.
+    - required_hits: Iterations with statistically unresolved gradients required within the energy window.
     - min_iters: Minimum iterations before convergence is checked.
     - max_iters: Hard iteration cap.
     - rng: Random number generator for Monte Carlo sampling.
@@ -271,14 +277,14 @@ function optimize_SR(sys::System,
                      step_rtol       ::Float64 = 1e-3,
                      energy_window   ::Int     = 5,
                      required_hits   ::Int     = 4,
-                     min_iters       ::Int     = 10,
+                     min_iters       ::Int     = 20,
                      max_iters       ::Int     = 200,
                      rng             ::AbstractRNG = Random.default_rng())
 
     history = NamedTuple[]
     energy_history = Float64[]
     energy_error_history = Float64[]
-    quality_history = Bool[]
+    gradient_unresolved_history = Bool[]
     prev_E = nothing
     prev_err = nothing
     converged_now = false
@@ -287,6 +293,7 @@ function optimize_SR(sys::System,
     1 <= required_hits <= energy_window ||
         throw(ArgumentError("required_hits must be between 1 and energy_window"))
     max_iters >= 1 || throw(ArgumentError("max_iters must be positive"))
+    min_iters >= 1 || throw(ArgumentError("min_iters must be positive"))
     0.0 <= max_resolved_fraction <= 1.0 ||
         throw(ArgumentError("max_resolved_fraction must be between 0 and 1"))
     0.0 < η_decay <= 1.0 ||
@@ -366,11 +373,12 @@ function optimize_SR(sys::System,
         gradient_unresolved = num_resolved <= max_resolved_components
         step_small = rms_step <= step_atol + step_rtol *
                      max(norm(params) / sqrt(length(params)), 1.0)
-        push!(quality_history, gradient_unresolved && step_small)
-        recent_quality = @view quality_history[first_window:end]
-        converged_now = iter >= min_iters && energy_flat &&
-                        count(recent_quality) >= required_hits
-        qualifying_iterations = count(recent_quality)
+        push!(gradient_unresolved_history, gradient_unresolved)
+        recent_gradient_status = @view gradient_unresolved_history[first_window:end]
+        qualifying_iterations = count(recent_gradient_status)
+        converged_now = convergence_criteria_met(
+            iter, min_iters, energy_flat, qualifying_iterations, required_hits
+        )
 
         push!(history, (
             wavefunction   = params,
@@ -397,7 +405,7 @@ function optimize_SR(sys::System,
 
         if converged_now
             println("Converged at iteration $iter.")
-            println("  qualifying iterations = ", qualifying_iterations)
+            println("  unresolved-gradient hits = ", qualifying_iterations)
             println("  energy_flat        = ", energy_flat)
             println("  step_small        = ", step_small)
             break
