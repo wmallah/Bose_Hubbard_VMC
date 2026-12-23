@@ -39,6 +39,24 @@ In order to get a quick idea of the options, which the code accepts:
 julia --project=VMCBoseHubbard VMCBoseHubbard/main.jl --help
 ```
 
+For Julia callers, Jastrow `MC_integration` optionally accepts
+`initial_configurations`, an integer matrix with sites as rows and walkers as
+columns. Each column must have the system's particle number and respect
+`n_max`; by default every walker starts from the near-uniform configuration.
+The optional `block_diagnostics` IO receives a tab-separated header and one row
+per complete measurement block: energy, hole density (`n = 0`) and doublon
+density (`n = 2`), averaged over sites and samples. These are counts of
+specific occupations, not all particle excesses above unit filling.
+Both options are specific to the Jastrow `MC_integration` method; they do not
+change the optimizer's default walker initialization.
+
+For per-walker diagnostics, pass `walker_diagnostics` as an IO and optionally
+set `walker_block_steps` (default 1000). Each tab-separated row reports one
+walker's step range, mean local energy, hole and doublon densities, and
+accepted fraction. The run must use zero equilibration steps and a positive
+length divisible by the block length, so the file includes the initial transient.
+Non-finite energies cause an error rather than silently shortening a block.
+
 ### Command Lines Options
 ```bash
   -L, --length L:                                       Size of 1D lattice (type: Int64)
@@ -95,12 +113,14 @@ julia --project=VMCBoseHubbard VMCBoseHubbard/main.jl --help
   ### Optimization convergence
 
   SR optimization uses Monte Carlo-aware stopping conditions. A run stops only
-  after at least ten iterations when at least four of the latest five iterations
+  after at least 20 iterations when at least four of the latest five iterations
   have no more than the allowed number of gradient components with an SNR above
-  3, the recent five energies form a plateau within their combined SEM, and the
-  applied RMS parameter step is small. The allowed count is the 5% threshold
-  rounded down, with a minimum of one for multi-parameter states; the
-  one-parameter Gutzwiller state still requires its gradient to be unresolved.
+  3, and the recent five energies form a plateau within their combined SEM.
+  The applied RMS parameter step is recorded as a diagnostic, not used as a
+  stopping condition. The allowed gradient count is the 5% threshold rounded
+  down, with a minimum of one for multi-parameter states; the one-parameter
+  Gutzwiller state still requires its gradient to be unresolved. This status
+  indicates a statistically unresolved plateau, not proof of a global minimum.
   If the hard iteration cap is reached first, the optimizer reports which
   convergence checks failed. These defaults replace the old
   all-components-at-1-sigma test, whose probability of passing decreases
@@ -117,9 +137,15 @@ julia --project=VMCBoseHubbard VMCBoseHubbard/main.jl --help
   Optimization blocks should span multiple correlated Monte Carlo sweeps. The
   CLI default is 5000 completed samples, which is 50 sweeps with the default 100
   walkers. Increase `--opt-block-size` for larger systems if successive blocks
-  remain strongly correlated. Jastrow parameters are projected to mean zero
-  after every update because a uniform shift is an unobservable normalization
-  constant in the canonical ensemble.
+  remain strongly correlated. Jastrow parameters are gauge-fixed by subtracting
+  the final shell potential after each update.
+
+  The library optionally supports the isolated doublon-holon factor of
+  [Capello et al.](https://arxiv.org/abs/cond-mat/0611306):
+  `JastrowWavefunction(vr, g)` adds `g` times the number of isolated holes and
+  doublons to the log wavefunction, with `g` optimized alongside `vr`.
+  `JastrowWavefunction(vr)` retains the original two-body ansatz. This option is
+  currently available through the Julia API, not the standalone VMC CLI.
 
 ### Automatic CPU threading and reproducibility
 

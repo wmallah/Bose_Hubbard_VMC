@@ -253,16 +253,20 @@ Description:
     merged deterministically without making block definitions depend on threads.
 """
 function _measurement_buffer(num_walkers, num_MC_steps, num_equil_steps, block_size,
-                             num_params, num_corr, num_sites, save_history)
+                             num_params, num_corr, num_sites, save_history, save_defects=false,
+                             step_alignment=0)
 
     # Bound temporary storage independently of run length and thread count.
     steps = min(64, max(1, fld(8192, num_walkers)))
+    # Keep batch boundaries aligned with per-walker diagnostic blocks.
+    step_alignment > 0 && (steps = gcd(steps, step_alignment))
     samples = steps * num_walkers
     return (;
         steps,
         energy = Matrix{Float64}(undef, 3, samples),
         derivatives = Matrix{Float64}(undef, num_params, samples),
         correlations = zeros(num_corr, samples),
+        defects = Matrix{Int}(undef, save_defects ? 2 : 0, samples),
         accepted = zeros(Int, num_walkers),
         history = Matrix{Int}(undef, save_history ? num_sites : 0, steps),
     )
@@ -286,10 +290,10 @@ Output:
 Author: GPT-6.1 Sol
 Last Modified: 12/17/2026
 """
-_move_ratio(n, from, to, wf::GutzwillerWavefunction, shells) =
+_move_ratio(n, from, to, wf::GutzwillerWavefunction, shells, neighbors) =
     log_acceptance_ratio_gutzwiller(n, from, to, wf)
-_move_ratio(n, from, to, wf::JastrowWavefunction, shells) =
-    log_acceptance_ratio_jastrow(n, from, to, wf, shells)
+_move_ratio(n, from, to, wf::JastrowWavefunction, shells, neighbors) =
+    log_acceptance_ratio_jastrow(n, from, to, wf, shells, neighbors)
 
 
 """
@@ -324,7 +328,15 @@ function _measure_sample!(buffer, slot, n, wf::JastrowWavefunction, sys, n_max, 
     E, T, V = local_energy_jastrow(n, sys, n_max, wf, shells)
     buffer.energy[:, slot] .= (E, T, V)
     if isfinite(E)
-        buffer.derivatives[:, slot] .= _logpsi_derivatives_jastrow(n, shells)
+        if size(buffer.defects, 1) != 0
+            buffer.defects[1, slot] = count(==(0), n)
+            buffer.defects[2, slot] = count(==(2), n)
+        end
+        derivatives = _logpsi_derivatives_jastrow(n, shells)
+        buffer.derivatives[1:length(derivatives), slot] .= derivatives
+        if wf.dh_binding !== nothing
+            buffer.derivatives[end, slot] = doublon_holon_count(n, sys.lattice.neighbors)
+        end
     end
 end
 
@@ -363,7 +375,7 @@ function _sample_walker_batch!(buffer, i, walkers, rngs, sys, wf, n_max,
         from = rand(rng, eachindex(n))
         to = rand(rng, sys.lattice.neighbors[from])
         if n[from] > 0 && n[to] < n_max && from != to
-            log_ratio = _move_ratio(n, from, to, wf, shells)
+            log_ratio = _move_ratio(n, from, to, wf, shells, sys.lattice.neighbors)
             if isfinite(log_ratio) && log(rand(rng)) < log_ratio
                 n[from] -= 1
                 n[to] += 1
@@ -655,6 +667,10 @@ Input:
     - block_size: Size of measurement blocks for error estimation (default: 200).
     - configuration_history: IO object for writing configuration history (default: nothing).
     - configuration_metadata: Metadata dictionary for configuration history (default: empty Dict).
+    - initial_configurations: Optional site-by-walker occupation matrix.
+    - block_diagnostics: Optional IO for per-block energy and hole/doublon densities.
+    - walker_diagnostics: Optional IO for per-walker energy, defect and acceptance blocks.
+    - walker_block_steps: Steps per walker diagnostic block (default: 1000).
     - rng: Random number generator (default: Random.default_rng()).
 
 Output:
@@ -669,6 +685,8 @@ Description:
     walker streams; seeded results are identical across thread counts in the same
     Julia/numerical environment, but differ from the legacy serial random stream.
     `block_size` counts valid samples in step-then-walker order, not steps per thread.
+    Walker diagnostics require zero equilibration steps and a positive run length
+    divisible by `walker_block_steps`; they include the initial transient.
     The caller's RNG advances deterministically and must not be shared concurrently.
 """
 function MC_integration(sys::System,
@@ -681,28 +699,51 @@ function MC_integration(sys::System,
                         block_size      ::Int = 200,
                         configuration_history::Union{Nothing,IO} = nothing,
                         configuration_metadata::AbstractDict{String,String} = Dict{String,String}(),
+                        initial_configurations::Union{Nothing,AbstractMatrix{<:Integer}} = nothing,
+                        block_diagnostics::Union{Nothing,IO} = nothing,
+                        walker_diagnostics::Union{Nothing,IO} = nothing,
+                        walker_block_steps::Int = 1000,
                         rng::AbstractRNG = Random.default_rng())
 
     _validate_mc_parameters(num_walkers, num_MC_steps, num_equil_steps, block_size)
+    if walker_diagnostics !== nothing
+        walker_block_steps > 0 && num_MC_steps > 0 &&
+            num_equil_steps == 0 && num_MC_steps % walker_block_steps == 0 ||
+            throw(ArgumentError("walker diagnostics require zero equilibration and a positive run length divisible by walker_block_steps"))
+    end
 
     M  = length(sys.lattice.neighbors)
     N  = sys.N
     shell_indices = lattice_shell_indices(sys.lattice)
     shell_pair_counts = _nonzero_shell_pair_counts(shell_indices)
     correlation_shell_count = length(shell_pair_counts)
-    Nv = length(wf.vr)
+    Nv = length(wf.vr) + (wf.dh_binding === nothing ? 0 : 1)
     shell_count = maximum(shell_indices)
-    Nv == shell_count ||
+    length(wf.vr) == shell_count ||
         throw(DimensionMismatch("Jastrow parameter count must match the lattice distance-shell count"))
+    if initial_configurations !== nothing
+        size(initial_configurations) == (M, num_walkers) ||
+            throw(DimensionMismatch("initial configurations must have one column per walker and one row per site"))
+        all(n -> 0 <= n <= n_max, initial_configurations) ||
+            throw(ArgumentError("initial occupations must be between zero and n_max"))
+        all(i -> sum(@view initial_configurations[:, i]) == N, 1:num_walkers) ||
+            throw(ArgumentError("each initial configuration must contain N particles"))
+    end
     buffer = _measurement_buffer(num_walkers, num_MC_steps, num_equil_steps, block_size,
                                  Nv, final_run ? correlation_shell_count : 0,
-                                 M, configuration_history !== nothing)
+                                 M, configuration_history !== nothing,
+                                 block_diagnostics !== nothing || walker_diagnostics !== nothing,
+                                 walker_diagnostics === nothing ? 0 : walker_block_steps)
     rngs = [Xoshiro(rand(rng, UInt64)) for _ in 1:num_walkers]
 
     configuration_history !== nothing && num_walkers < 1 &&
         throw(ArgumentError("Configuration history requires at least one walker"))
-    walkers = [initialize_walker(ground_state_configuration(N, M, n_max))
-               for _ in 1:num_walkers]
+    walkers = initial_configurations === nothing ?
+              [initialize_walker(ground_state_configuration(N, M, n_max)) for _ in 1:num_walkers] :
+              [initialize_walker(Int.(@view initial_configurations[:, i])) for i in 1:num_walkers]
+    block_diagnostics !== nothing && println(block_diagnostics, "block\tenergy\thole_density\tdoublon_density")
+    walker_diagnostics !== nothing &&
+        println(walker_diagnostics, "walker\tfirst_step\tlast_step\tenergy\thole_density\tdoublon_density\tacceptance_ratio")
     if configuration_history !== nothing
         write_configuration_history_header(
             configuration_history, M, configuration_metadata
@@ -712,6 +753,7 @@ function MC_integration(sys::System,
 
     # ── Block accumulators ────────────────────────────────────────────────────
     block_sum_E  = 0.0;  block_sum_T  = 0.0;  block_sum_V  = 0.0
+    block_sum_holes = 0; block_sum_doublons = 0
     block_sum_density_density_corr = zeros(Float64, correlation_shell_count)
     block_sum_O  = zeros(Float64, Nv)
     block_sum_OO = zeros(Float64, Nv, Nv)
@@ -730,6 +772,11 @@ function MC_integration(sys::System,
     used_sum_EO = zeros(Float64, Nv)
     used_sum_density_density_corr = zeros(Float64, correlation_shell_count)
     num_samples_used = 0;  num_accepted_moves = 0;  num_failed_moves = 0
+    diagnostic_count = walker_diagnostics === nothing ? 0 : num_walkers
+    walker_energy = zeros(diagnostic_count)
+    walker_holes = zeros(Int, diagnostic_count)
+    walker_doublons = zeros(Int, diagnostic_count)
+    walker_accepted = zeros(Int, diagnostic_count)
 
     # ── Monte Carlo loop ──────────────────────────────────────────────────────
     @showprogress enabled=true desc="Running Jastrow VMC..." for first_step in 1:buffer.steps:num_MC_steps
@@ -739,6 +786,7 @@ function MC_integration(sys::System,
         accepted = sum(buffer.accepted)
         num_accepted_moves += accepted
         num_failed_moves += (last_step - first_step + 1) * num_walkers - accepted
+        walker_diagnostics !== nothing && (walker_accepted .+= buffer.accepted)
         for step in first_step:last_step, walker_index in 1:num_walkers
             offset = step - first_step + 1
             if configuration_history !== nothing && walker_index == 1
@@ -748,10 +796,20 @@ function MC_integration(sys::System,
             # ── Measurements ─────────────────────────────────────────────────
             if step > num_equil_steps
                 E, T, V = @view buffer.energy[:, slot]
+                if walker_diagnostics !== nothing
+                    isfinite(E) || error("Non-finite energy in walker diagnostics at step $step, walker $walker_index.")
+                    walker_energy[walker_index] += E
+                    walker_holes[walker_index] += buffer.defects[1, slot]
+                    walker_doublons[walker_index] += buffer.defects[2, slot]
+                end
                 if isfinite(E)
                     O = @view buffer.derivatives[:, slot]
 
                     block_sum_E  += E;  block_sum_T  += T;  block_sum_V  += V
+                    if block_diagnostics !== nothing
+                        block_sum_holes += buffer.defects[1, slot]
+                        block_sum_doublons += buffer.defects[2, slot]
+                    end
                     if final_run
                         block_sum_density_density_corr .+= @view buffer.correlations[:, slot]
                     end
@@ -764,6 +822,11 @@ function MC_integration(sys::System,
 
                     if block_count == block_size
                         push!(block_means_E,  block_sum_E  / block_size)
+                        if block_diagnostics !== nothing
+                            println(block_diagnostics, length(block_means_E), '\t', block_sum_E / block_size,
+                                    '\t', block_sum_holes / (block_size * M),
+                                    '\t', block_sum_doublons / (block_size * M))
+                        end
                         push!(block_means_T,  block_sum_T  / block_size)
                         push!(block_means_V,  block_sum_V  / block_size)
                         push!(block_means_density_density_corr,  block_sum_density_density_corr  / block_size)
@@ -777,12 +840,24 @@ function MC_integration(sys::System,
                         num_samples_used += block_size
 
                         block_sum_E  = block_sum_T = block_sum_V = 0.0
+                        block_sum_holes = block_sum_doublons = 0
                         block_sum_O .= 0.0;  block_sum_OO .= 0.0;  block_sum_EO .= 0.0
                         block_sum_density_density_corr .= 0.0
                         block_count  = 0
                     end
                 end
             end
+        end
+        if walker_diagnostics !== nothing && last_step % walker_block_steps == 0
+            for i in 1:num_walkers
+                println(walker_diagnostics, i, '\t', last_step - walker_block_steps + 1, '\t',
+                        last_step, '\t', walker_energy[i] / walker_block_steps, '\t',
+                        walker_holes[i] / (walker_block_steps * M), '\t',
+                        walker_doublons[i] / (walker_block_steps * M), '\t',
+                        walker_accepted[i] / walker_block_steps)
+            end
+            fill!(walker_energy, 0); fill!(walker_holes, 0)
+            fill!(walker_doublons, 0); fill!(walker_accepted, 0)
         end
     end
 

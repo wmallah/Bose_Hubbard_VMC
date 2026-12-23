@@ -37,6 +37,7 @@ Manifest.toml
 !VMCBoseHubbard/test/configuration_history_test.jl
 !VMCBoseHubbard/test/runtests.jl
 !VMCBoseHubbard/test/threading_test.jl
+!VMCBoseHubbard/test/doublon_holon_test.jl
 
 # Documentation
 **/documentation/**

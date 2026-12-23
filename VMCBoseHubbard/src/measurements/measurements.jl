@@ -239,13 +239,13 @@ function local_kinetic_energy_jastrow(
                 # the condensate state's 1/sqrt(prod(n_i!)) factor; combining
                 # that factor with the bosonic matrix element leaves n[j].
                 if n[j] > 0 && n[i] < n_max
-                    Δlogpsi = compute_delta_logpsi_jastrow(n, j, i, ψ, shell_indices)
+                    Δlogpsi = compute_delta_logpsi_jastrow(n, j, i, ψ, shell_indices, lattice.neighbors)
                     Ekin -= t * n[j] * exp(Δlogpsi)
                 end
 
                 # hop i -> j gives a_j^† a_i
                 if n[i] > 0 && n[j] < n_max
-                    Δlogpsi = compute_delta_logpsi_jastrow(n, i, j, ψ, shell_indices)
+                    Δlogpsi = compute_delta_logpsi_jastrow(n, i, j, ψ, shell_indices, lattice.neighbors)
                     Ekin -= t * n[i] * exp(Δlogpsi)
                 end
             end
@@ -367,7 +367,8 @@ function compute_delta_logpsi_jastrow(
     from_site::Int,
     to_site::Int,
     ψ::JastrowWavefunction,
-    shell_indices::Matrix{Int}
+    shell_indices::Matrix{Int},
+    neighbors::Union{Nothing,Vector{Vector{Int}}} = nothing,
 )
     M = length(n)
     size(shell_indices) == (M, M) ||
@@ -390,6 +391,10 @@ function compute_delta_logpsi_jastrow(
         vr[shell_indices[to_site, to_site]] -
         2 * vr[shell_indices[from_site, to_site]]
     )
+    if ψ.dh_binding !== nothing
+        neighbors === nothing && throw(ArgumentError("Neighbor lists are required for doublon-holon binding."))
+        Δlogpsi += ψ.dh_binding * doublon_holon_delta(n, neighbors, from_site, -1, to_site, 1)
+    end
 
     return Δlogpsi
 end

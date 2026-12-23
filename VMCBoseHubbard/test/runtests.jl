@@ -4,6 +4,7 @@ using VMCBoseHubbard
 
 include("configuration_history_test.jl")
 include("threading_test.jl")
+include("doublon_holon_test.jl")
 
 @testset "optimizer convergence helpers" begin
     @test VMCBoseHubbard.snr_vector([0.0, 2.0, 2.0], [1.0, 1.0, 0.0]) == [0.0, 2.0, Inf]
@@ -13,6 +14,10 @@ include("threading_test.jl")
     @test VMCBoseHubbard.max_resolved_gradient_components(9, 0.0) == 0
     @test_throws ArgumentError VMCBoseHubbard.max_resolved_gradient_components(0, 0.05)
     @test_throws ArgumentError VMCBoseHubbard.max_resolved_gradient_components(9, 1.01)
+    @test VMCBoseHubbard.convergence_criteria_met(20, 20, true, 4, 4)
+    @test !VMCBoseHubbard.convergence_criteria_met(19, 20, true, 4, 4)
+    @test !VMCBoseHubbard.convergence_criteria_met(20, 20, false, 4, 4)
+    @test !VMCBoseHubbard.convergence_criteria_met(20, 20, true, 3, 4)
     @test_throws ArgumentError VMCBoseHubbard.optimization_summary(NamedTuple[], 0)
 
     skipped = VMCBoseHubbard.optimization_summary(
@@ -63,6 +68,7 @@ end
 
     @test_throws ArgumentError optimize_SR(system, wavefunction, 4; η_decay = 0.0)
     @test_throws ArgumentError optimize_SR(system, wavefunction, 4; η_decay = 1.01)
+    @test_throws ArgumentError optimize_SR(system, wavefunction, 4; min_iters = 0)
 end
 
 @testset "periodic hypercubic lattices" begin

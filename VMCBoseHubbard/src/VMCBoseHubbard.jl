@@ -23,7 +23,7 @@ export Lattice1D, Lattice2D, lattice_shell_distances, lattice_shell_indices
 export System
 
 # Wavefunction
-export GutzwillerWavefunction, JastrowWavefunction
+export GutzwillerWavefunction, JastrowWavefunction, doublon_holon_count, doublon_holon_delta
 
 # MC
 export MC_integration
