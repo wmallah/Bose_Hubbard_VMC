@@ -1,0 +1,443 @@
+\documentclass[11pt,a4paper]{article}
+
+% ── Packages ──────────────────────────────────────────────────────────────────
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{physics}          % \bra, \ket, \expval, etc.
+\usepackage{bm}               % bold math symbols
+\usepackage{algorithm2e}      % pseudocode
+\usepackage{listings}         % code listings
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{booktabs}         % nice tables
+\usepackage{graphicx}
+\usepackage{cleveref}
+\usepackage{float}            % positions figures
+
+% ── Listings style ────────────────────────────────────────────────────────────
+\lstset{
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{teal},
+  frame=single,
+  breaklines=true,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+}
+
+% ── Custom commands ────────────────────────────────────────────────────────────
+\newcommand{\Hbh}{\hat{H}_{\mathrm{BH}}}
+\newcommand{\EL}{E_{\mathrm{L}}}
+\newcommand{\Eloc}[1]{E_{\mathrm{L}}(#1)}
+\newcommand{\psiT}{\Psi_T}
+\newcommand{\nhat}{\hat{n}}
+
+% ── Title ─────────────────────────────────────────────────────────────────────
+\title{\textbf{Variational Monte Carlo for the Bose--Hubbard Model}\\[0.5em]
+       \large Code Documentation}
+\author{Will Mallah}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Overview}
+% ══════════════════════════════════════════════════════════════════════════════
+
+This document describes a variational Monte Carlo (VMC) solver for the Bose--Hubbard (BH) model on periodic 1D and 2D lattices. The code estimates the ground-state energy $E_0$ by stochastically sampling a parameterized trial wavefunction $\psiT$ using the Metropolis--Hastings algorithm.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Model Hamiltonian}
+% ══════════════════════════════════════════════════════════════════════════════
+
+The Bose--Hubbard Hamiltonian is
+\begin{equation}
+  \Hbh = -t \sum_{\langle i,j \rangle}
+            \left( \hat{b}_i^\dagger \hat{b}_j + \mathrm{h.c.} \right)
+         + \frac{U}{2} \sum_i \nhat_i(\nhat_i - 1)
+         - \mu \sum_i \nhat_i,
+  \label{eq:Hamiltonian}
+\end{equation}
+where $t$ is the hopping amplitude, $U$ is the on-site interaction strength, $\mu$ is the chemical potential, $\hat{b}_i^{(\dagger)}$ are the bosonic annihilation (creation) operators, and $\nhat_i = \hat{b}_i^\dagger \hat{b}_i$ is the number operator on site $i$. For our purposes, we ignore the chemical potential since move proposals never
+
+\section{Code Parameters}
+Below are all the parameters which you can control when running this VMC code. Most are self-explanatory, but I will take some time to explain the not-so-obvious parameters; specifically, I will discuss the parameters under "Optimization MC" and "Final MC." We distinguish between these two types of Monte Carlo as we perform shorter Monte Carlo simulations (Optimization MC) to measure the energy and energy gradient for gradient descent to obtain the optimal parameters, then use these optimized parameters in a longer Monte Carlo simulation (Final MC) to obtain precise ground state energy measurements.
+
+\texttt{num-walkers} is the number of separate system configurations/Markov chains that we perform Monte Carlo moves on. \texttt{num-MC-steps} is the number of Monte Carlo moves the code attempts to make on the walkers/configurations. \texttt{num-equil-steps} is the number of Monte Carlo moves the code attempts to make before making measurements to ensure the system is equilibrated. \texttt{block-size} is the size of each block of averaged measurements in the Monte Carlo simulations.
+
+\begin{table}[H]
+\centering
+\caption{Command-line options for the BH-VMC code.}
+\label{tab:cli}
+\small
+\begin{tabular}{lll}
+  \toprule
+  Flag & Type & Default \\
+  \midrule
+  \multicolumn{3}{l}{\textit{Physical parameters}} \\[2pt]
+  \texttt{-D}, \texttt{--dimension}        & \texttt{Int}     & required (1 or 2) \\
+  \texttt{-L}, \texttt{--length}           & \texttt{Int}     & required for 1D \\
+  \texttt{--length-x}                      & \texttt{Int}     & required for 2D \\
+  \texttt{--length-y}                      & \texttt{Int}     & required for 2D \\
+  \texttt{-N}, \texttt{--particle-number}  & \texttt{Int64}   & required \\
+  \texttt{-U}, \texttt{--interaction}      & \texttt{Float64} & required \\
+  \texttt{-t}, \texttt{--t}               & \texttt{Float64} & \texttt{1.0} \\
+  \midrule
+  \multicolumn{3}{l}{\textit{Trial wavefunction}} \\[2pt]
+  \texttt{--trial-state}        & \texttt{String}  & required \\
+  \texttt{--kappa}              & \texttt{Float64} & \texttt{1.0} \\
+  \texttt{--jastrow-potentials} & \texttt{String}  & \texttt{""} \\
+  \texttt{--n-max}              & \texttt{Int64}   & \texttt{N} \\
+  \midrule
+  \multicolumn{3}{l}{\textit{Stochastic reconfiguration}} \\[2pt]
+  \texttt{--eta}               & \texttt{Float64} & \texttt{0.01} \\
+  \texttt{--seed}              & \texttt{Int64}   & \texttt{1234} \\
+  \midrule
+  \multicolumn{3}{l}{\textit{Optimization MC}} \\[2pt]
+  \texttt{--no-optimize}          & flag           & \texttt{false} \\
+  \texttt{--max-iters}            & \texttt{Int64} & \texttt{100} \\
+  \texttt{--opt-num-walkers}      & \texttt{Int64} & \texttt{100} \\
+  \texttt{--opt-num-MC-steps}     & \texttt{Int64} & \texttt{5000} \\
+  \texttt{--opt-num-equil-steps}  & \texttt{Int64} & \texttt{1000} \\
+  \texttt{--opt-block-size}       & \texttt{Int64} & \texttt{500} \\
+  \midrule
+  \multicolumn{3}{l}{\textit{Final MC}} \\[2pt]
+  \texttt{--final-num-walkers}     & \texttt{Int64} & \texttt{200} \\
+  \texttt{--final-num-MC-steps}    & \texttt{Int64} & \texttt{10000} \\
+  \texttt{--final-num-equil-steps} & \texttt{Int64} & \texttt{2000} \\
+  \texttt{--final-block-size}      & \texttt{Int64} & \texttt{1000} \\
+  \midrule
+  \multicolumn{3}{l}{\textit{Output and miscellaneous}} \\[2pt]
+  \texttt{--output-dir}        & \texttt{String} & \texttt{"data/VMC"} \\
+  \texttt{--save-history}      & flag            & \texttt{false} \\
+  \texttt{--skip-timing}       & flag            & \texttt{false} \\
+  \texttt{-h}, \texttt{--help} & flag            & --- \\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Observables}
+% ══════════════════════════════════════════════════════════════════════════════
+In exact diagonailization, we must compute the full energy expectation value:
+\begin{equation}
+E = \langle H \rangle = \frac{\langle \psi_T | H | \psi_T \rangle}{\langle \psi_T | \psi_T \rangle},
+\end{equation}
+which is a sum over the entire Hilbert space for our system. Instead of brute force calculating the full expectation value, we can manipulate this expression to obtain a Monte Carlo-friendly form. The manipulation goes as follows:
+
+\begin{align*}
+E \langle \psi_T | \psi_T \rangle &= \langle \psi_T | H | \psi_T \rangle \\
+&= \sum_n \langle \psi_T | n \rangle \langle n | H | \psi_T \rangle \\
+&= \sum_n \left( \langle \psi_T | n \rangle \langle n | H | \psi_T \rangle \right) \left( \frac{\langle n | \psi_T \rangle}{\langle n | \psi_T \rangle} \right) \\
+&= \sum_n \frac{\langle n | H | \psi_T \rangle}{\langle n | \psi_T \rangle} |\langle n | \psi_T \rangle |^2,
+\end{align*}
+where we have defined a quantity named the local energy as
+\begin{equation}
+E_{\text{loc}}(n) = \frac{\langle n | H | \psi_T \rangle}{\langle n | \psi_T \rangle}
+\end{equation}
+and the probability as
+\begin{equation}
+p(n) = |\langle n | \psi_T \rangle |^2.
+\end{equation}
+Assuming normalization, the Monte Carlo-friendly total energy expectation value is then
+\begin{equation}
+E = \sum_n p(n) E_{\text{loc}}(n),
+\end{equation}
+where we have assumed normalization of the trial wavefunction: i.e., $\langle \psi_T | \psi_T \rangle = 1$. We can further expand the local energy in order to calculate it for each time we sample in the Monte Carlo simulation:
+\begin{equation}
+E_{\text{loc}} (\vec{n}) = \frac{\langle \vec{n} | H | \psi_T \rangle}{\langle \vec{n} | \psi_T \rangle} = \sum_{\vec{n}'} \frac{\langle \vec{n} | H | \vec{n}' \rangle \psi_T(\vec{n}')}{\psi_T (\vec{n})},
+\end{equation}
+which only sums over the system configurations $\vec{n}'$ that are connected to $\vec{n}$ by the Hamiltonian ($\langle \vec{n} | H | \vec{n}' \rangle$) weighted by $\psi_T(\vec{n}') / \psi_T(\vec{n})$.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Trial Wavefunction}
+% ══════════════════════════════════════════════════════════════════════════════
+Before detailing the two trial wavefunctions implemented in this code, we must define the arbitrary Fock state that mathematically describes any system configuration. For a system with $M$ sites, the Fock state is
+\begin{equation}
+|\vec{n}\rangle = |n_1, n_2, \cdots, n_M \rangle = \prod_{i=1}^M \frac{(b_i^{\dagger})^{n_i}}{\sqrt{n_i!}} |0\rangle. \label{eq:Fock}
+\end{equation}
+Additionally, we can define the diagonal observables, which are independent of the trial wavefunction:
+\subsection{Local Potential Energy}
+The local potential energy is calculated as follows:
+\begin{align}
+V_{\text{loc}}^i &= \frac{\langle n | V | \psi_T \rangle}{\langle n | \psi_T \rangle} = \sum_{n'} \langle n | \frac{U}{2}n_i(n_i - 1) | n' \rangle \frac{\langle n' | \psi_T \rangle}{\langle n | \psi_T \rangle} \\
+V_{\text{loc}}^i &= \frac{U}{2} n_i(n_i - 1).
+\end{align}
+
+\subsection{Local Density-Density Correlation Function}
+The local density-density correlation function is calculated as follows:
+\begin{align}
+C_{\text{loc}}^{i,j} &= \frac{\langle n | n_i n_j | \psi_T \rangle}{\langle n | \psi_T \rangle} = \sum_{n'} \langle n | n_i n_j | n' \rangle \frac{\langle n' | \psi_T \rangle}{\langle n | \psi_T \rangle} \\
+C_{\text{loc}}^{i,j} &= n_i n_j.
+\end{align}
+For a translationally invariant periodic lattice, correlations are reported for each nonzero Euclidean distance shell $q=2,\ldots,Q$ as
+\begin{equation}
+C_q = \frac{1}{N_q}\sum_{\substack{i,j=1\\s(i,j)=q}}^M n_i n_j,
+\end{equation}
+where $N_q$ is the number of ordered site pairs in shell $q$. The on-site shell is excluded. In 1D this normalization reproduces the average over sites at each periodic separation.
+
+\subsection{Gutzwiller}
+The Gutzwiller trial wavefunction is defined as
+\begin{equation}
+|\psi_G \rangle = \prod_j \left( \sum_{n_j=0}^{n_{\max}} f_{n_j}
+    \frac{\left(b_j^{\dagger}\right)^{n_j}}{\sqrt{n_j!}} \right) |0 \rangle_j,
+\end{equation}
+where the variational weights are parameterized as
+\begin{equation}
+f_{n_j} = \mathcal{N}\, e^{-\kappa n_j^2},
+\end{equation}
+with $\mathcal{N}$ a normalization constant and $\kappa > 0$ a single
+variational parameter.
+One thing you should notice about the Gutzwiller trial wavefunction is that it is a product state of separate site states: i.e., each site is independent of all others. Therefore, no correlation effects are taken into account. This can be seen as the Gutzwiller approximates the ground state energy poorly at higher interaction ($U/t$) values.
+
+\subsubsection{Gutzwiller Acceptance Ratio}
+We want to calculate the probability of going from state $n$ to state $n'$:
+\begin{equation}
+P(n \rightarrow n') = min \left( 1, \frac{|\psi_G(n')|^2}{|\psi_G(n)|^2} \right).
+\end{equation}
+Let's now work out this ratio. We begin by using the relation we found earlier for $\langle n | \psi_G(n) \rangle$:
+\begin{equation}
+\frac{|\psi_G(n')|^2}{|\psi_G(n)|^2} = \frac{|\prod_{i=1}^M f_{n_i'}|^2}{|\prod_{j=1}^M f_{n_j}|^2},
+\end{equation}
+where $n$ and $n'$ differ only by $n_i' = n_i + 1$ and $n_{i+1}' = n_{i+1} - 1$. Therefore, we find
+\begin{equation}
+\frac{|\psi_G(n')|^2}{|\psi_G(n)|^2} = \frac{|f_{n_i+1} f_{n_{i+1}-1}|^2}{|f_{n_i} f_{n_{i+1}}|^2}.
+\end{equation}
+
+\subsubsection{Gutzwiller Local Kinetic Energy}
+Since the kinetic energy term is more complicated, below is a more in-depth calculation for a single term of a nearest-neighbor pair:
+
+\begin{align}
+T_{\text{loc}}^{i} &= \frac{\langle n | -t b_i^{\dagger} b_{i+1} - t b_{i+1}^{\dagger} b_i | \psi_G \rangle}{\langle n | \psi_G \rangle} \\
+&= -t \sum_{n'} \langle n | b_i^{\dagger} b_{i+1} + b_{i+1}^{\dagger} b_i | n'\rangle \frac{\psi_G(n')}{\psi_G(n)} \\
+&= -t \sum_{n'} \left[ \sqrt{n_{i+1}' (n_i' + 1)} \langle n | n_i' + 1, n_{i+1}' - 1 \rangle \right] \frac{\psi_G(n')}{\psi_G(n)} \\
+&+ \left[\sqrt{n_i' (n_{i+1}' + 1)} \langle n | n_i' - 1, n_{i+1}' + 1 \rangle \right] \frac{\psi_G(n')}{\psi_G(n)}. \nonumber
+\end{align}
+From here, it is obvious that only surviving terms will be when $n_{i+1}'=n_{i+1} + 1$ and $n_i'=n_i - 1$ for the first term and $n_{i+1}'=n_{i+1} - 1$ and $n_i'=n_i + 1$ for the second term. Now, we will derive the simple form of the Gutzwiller projection onto our Fock state:
+\begin{align}
+\langle n | \psi_G \rangle &= \prod_{i=1}^M \langle n_i | \left( \sum_{m_i=0}^{n_{\text{max}}} \frac{f_{m_i} (b_i^{\dagger})^{m_i}}{\sqrt{m_i!}} | 0_i \rangle \right) \\
+&= \prod_{i=1}^M \langle n_i | \left( \sum_{m_i=0}^{n_{\max}} f_{m_i} | m_i \rangle \right),
+\end{align}
+since $(b_j^{\dagger})^m | 0 \rangle = \sqrt{m!} | m \rangle$.
+We, therefore, find that
+\begin{equation}
+\langle n | \psi_G \rangle = \prod_{i=1}^M f_{n_i}.
+\end{equation}
+Using this relation, the local kinetic energy for a single site is then
+\begin{equation}
+T_{\text{loc}}^i = -t \sqrt{n_{i+1} (n_i + 1)}\frac{f_{n_i+1}f_{n_{i+1}-1}}{f_{n_i}f_{n_{i+1}}} + \sqrt{n_i (n_{i+1} + 1)}\frac{f_{n_{i+1}+1}f_{n_i-1}}{f_{n_{i+1}}f_{n_i}}.
+\end{equation}
+
+\subsubsection{Gutzwiller Local Potential Energy}
+Since the potential term in the Hamiltonian is diagonal in the occupation basis, we can simply write is as
+\begin{align}
+V_{\text{loc}}^i = \frac{U}{2} n_i (n_i - 1).
+\end{align}
+
+
+\subsection{Jastrow}
+The Jastrow trial wavefunction in the occupation basis is
+\begin{equation}
+\psi_J(n) = \exp \left(-\frac{1}{2} \sum_{i,j} v_{s(i,j)} n_i n_j
+                        + \gamma D(n)\right) \Phi_0(n),
+\end{equation}
+where $\gamma$ is the optional binding coefficient, $D(n)$ is defined below, and the reference state is
+\begin{equation}
+|\Phi_0\rangle = (b^{\dagger}_{k=0})^N |0\rangle.
+\end{equation}
+For a translationally invariant periodic lattice, the Jastrow potential depends only on the periodic Euclidean distance between sites. Let $s(i,j)$ be the shell index of the pair $(i,j)$, with equal distances assigned the same index, and let $v_q$ be the potential for shell $q=1,\ldots,Q$, where $Q$ is the number of distinct distance shells (do not confuse this with momentum indices). The shell set includes the on-site shell at distance zero. For a 1D ring of length $L$, the periodic distance is $\min(|i-j|,L-|i-j|)$. For a rectangular 2D lattice with dimensions $L_x \times L_y$, it is
+\begin{equation}
+r_{ij} = \sqrt{d_x^2 + d_y^2}, \qquad
+d_x = \min(|x_i-x_j|,L_x-|x_i-x_j|), \qquad
+d_y = \min(|y_i-y_j|,L_y-|y_i-y_j|).
+\end{equation}
+There is one potential per distinct distance shell; the largest-distance potential is gauge-fixed to zero.
+
+\subsubsection{Doublon--Holon Binding}
+The optional binding factor follows the isolated-defect construction of
+\href{https://arxiv.org/abs/cond-mat/0611306}{Capello et al.}
+Let $h_i = \mathbf{1}_{n_i=0}$ indicate a holon, $d_i = \mathbf{1}_{n_i=2}$ indicate a doublon, and $\mathcal{N}(i)$ be the set of nearest neighbors of site $i$ on the periodic lattice. The count of isolated defects is
+\begin{equation}
+D(n) = \sum_i \left[
+ h_i \prod_{j\in\mathcal{N}(i)} (1-d_j)
+ + d_i \prod_{j\in\mathcal{N}(i)} (1-h_j)
+\right].
+\end{equation}
+Each holon or doublon counts once if it has no nearest neighbor of the opposite type. Sites with $n_i=1$ or $n_i\geq 3$ are neither type. On a background of singly occupied sites, one neighboring holon and doublon contribute zero, whereas the same two defects on non-neighboring sites contribute two.
+
+The binding factor multiplies the density-only Jastrow amplitude by $\exp[\gamma D(n)]$, where $\gamma$ is the coefficient \verb|dh_binding|. A negative $\gamma$ suppresses configurations with isolated defects relative to those with neighboring defects. This is a variational wavefunction factor, not a Hamiltonian term.
+
+In Julia, \verb|JastrowWavefunction(vr)| omits the term. With a \texttt{Float64} potential vector, \verb|JastrowWavefunction(vr, -0.7)| enables it with $\gamma=-0.7$. Passing \verb|0.0| starts with the same amplitudes as the plain Jastrow state but keeps $\gamma$ active for optimization. Its logarithmic derivative is $O_\gamma(n) = \partial_\gamma \log\psi_J(n) = D(n)$, which stochastic reconfiguration samples alongside the shell derivatives.
+
+\subsubsection{Acceptance Ratio}
+For a symmetric proposal from state $n$ to state $n'$, the acceptance probability is
+\begin{equation}
+A(n \rightarrow n') = \min \left( 1, \frac{|\psi_J(n')|^2}{|\psi_J(n)|^2} \right).
+\end{equation}
+The condensate reference state has configuration amplitude proportional to $\prod_{i=1}^M (n_i!)^{-1/2}$. Thus, for a hop from site $\mathrm{from}$ to site $\mathrm{to}$,
+\begin{equation}
+\frac{\Phi_0(n')}{\Phi_0(n)} = \sqrt{\frac{n_{\mathrm{from}}}{n_{\mathrm{to}}+1}}.
+\end{equation}
+The logarithmic derivative with respect to a shell potential is
+\begin{equation}
+O_q(n) = -\frac{1}{2}\sum_{\substack{i,j=1\\s(i,j)=q}}^M n_i n_j .
+\end{equation}
+Excluding the condensate prefactor, the change in the logarithm of the wavefunction for a hop is
+\begin{equation}
+\Delta F = \sum_q v_q \left[O_q(n')-O_q(n)\right]
+         + \gamma\left[D(n')-D(n)\right],
+\end{equation}
+and the log of the squared amplitude ratio before clipping is
+\begin{equation}
+\log\!\left(\frac{|\psi_J(n')|^2}{|\psi_J(n)|^2}\right)
+= 2\Delta F + \log(n_{\mathrm{from}}) - \log(n_{\mathrm{to}}+1).
+\end{equation}
+Only pairs involving a hop endpoint contribute to the shell part of $\Delta F$. To compute $D(n')-D(n)$, only the two endpoints and their nearest neighbors need to be checked, with each site checked once.
+
+\subsubsection{Jastrow Local Kinetic Energy}
+For a hop from $i$ to $j$, the kinetic matrix element $-t\sqrt{n_i(n_j+1)}$ multiplies the wavefunction amplitude ratio $\psi_J(n')/\psi_J(n)$, not the clipped acceptance probability. The condensate contribution $\sqrt{n_i/(n_j+1)}$ reduces the prefactor to $-t n_i$, giving
+\begin{equation}
+T_{\text{loc}}(n) = -t \sum_{\substack{i\to j,\ j\in\mathcal{N}(i)\\n_i>0,\ n_j<n_{\max}}}
+ n_i \exp\!\left(\Delta F_{i\to j}\right),
+\end{equation}
+where the sum includes both allowed directions of each bond, and $\Delta F_{i\to j}$ includes the same binding contribution as in sampling. The diagonal on-site interaction energy is unchanged at fixed $n$.
+
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{VMC Algorithm}
+% ══════════════════════════════════════════════════════════════════════════════
+\subsection{Markov Chain}
+A Markov chain is a sequence of random variables $X_1, X_2, \cdots, X_n$ where the probability of being in a state $X_{n+1}$ depends only on the previous state $X_n$. The Markov chain is defined by a transition matrix $P$ where each element $P_{ij}$ is the probability of transitioning from state $i$ to state $j$. The transition matrix must satisfy the following properties:
+\begin{enumerate}
+\item $P_{ij} \geq 0$ for all $i,j$
+\item $\sum_j P_{ij} = 1$ for all $i$
+\end{enumerate}
+
+\subsection{Metropolis--Hastings sampling}
+\subsubsection{Detailed Balance}
+These Markov chains are built from two pieces: a proposal probability $g(n \rightarrow n')$ and an acceptance probability $A(n \rightarrow n')$. The proposal probability is the probability of proposing a new configuration $n'$ given the current configuration $n$. The acceptance probability is the probability of accepting the proposed configuration. The product of these two pieces gives the transition probability from $n$ to $n'$:
+\begin{equation}
+P(n \rightarrow n') = g(n \rightarrow n') A(n \rightarrow n').
+\end{equation}
+The transition probability must satisfy the detailed balance condition:
+\begin{equation}
+p(n) P(n \rightarrow n') = p(n') P(n' \rightarrow n),
+\end{equation}
+where $p(n)$ is the probability of being in configuration $n$ described by our sampling distribution. Since there is an infinite set of solutions to this equation, we pin the value of the backward move ($n' \rightarrow n$) to 1 and rearrange this equation to find the forward move ($n \rightarrow n'$) acceptance probability:
+\begin{equation}
+A(n \rightarrow n') = \frac{p(n') g(n' \rightarrow n)}{p(n) g(n \rightarrow n')}.
+\end{equation}
+Since our proposals are symmetric, $g(n \rightarrow n') = g(n' \rightarrow n)$, we can simplify the acceptance ratio to
+\begin{equation}
+A(n \rightarrow n') = \frac{p(n')}{p(n)}.
+\end{equation}
+In the case of variational Monte Carlo, we have $p(n) = |\psi_T(n)|^2$, so the acceptance ratio is
+\begin{equation}
+A(n \rightarrow n') = \frac{|\psi_T(n')|^2}{|\psi_T(n)|^2}.
+\end{equation}
+
+\subsection{Parameter optimization}
+We optimize the variational parameters of our trial wavefunction by performing gradient descent with stochastic reconfiguration on the energy expectation value. The gradient of the energy with respect to a variational parameter $\alpha$ is given by
+\begin{equation}
+f_k = -2 \expval{\left(\hat{H} - E_{\alpha}\right) \hat{O}_k},
+\end{equation}
+where $\hat{O}_k = \frac{\partial}{\partial \alpha_k} \log{\psi_T}$ and $E_{\alpha} = \expval{\hat{H}}$. The stochastic reconfiguration method is then used to update the variational parameters as follows:
+\begin{equation}
+\alpha_k^{(n+1)} = \alpha_k^{(n)} - \eta \sum_j S_{kj}^{-1} f_j,
+\end{equation}
+where $\eta$ is the learning rate and $S_{kj} = \expval{\hat{O}_k \hat{O}_j} - \expval{\hat{O}_k} \expval{\hat{O}_j}$ is the covariance matrix of the operators $\hat{O}_k$ and $\hat{O}_j$.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Code Structure}
+% ══════════════════════════════════════════════════════════════════════════════
+
+\begin{center}
+\begin{tabular}{ll}
+  \toprule
+  File & Responsibility \\
+  \midrule
+  \texttt{lattice.jl}   & Defines lattice and adjacency matrix \\
+  \texttt{MC\_integration.jl}  & Monte Carlo simulation \\
+  \texttt{moves.jl}       & Metropolis--Hastings acceptance ratio \\
+  \texttt{measurements.jl}   & Local energy, energy gradient, and $\Delta \log{\psi}$ calculations \\
+  \texttt{gradient\_descent.jl}      & Gradient descent with stochastic reconfiguration \\
+  \texttt{system.jl}    & Stores all system parameters and lattice \\
+  \texttt{wavefunction.jl}  & Stores wavefunction parameters \\
+  \texttt{VMCBoseHubbard.jl}  & Module including all imports and exports \\
+  \texttt{main.jl}  & Parse terminal input and run VMC \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Benchmarks and Validation}
+% ══════════════════════════════════════════════════════════════════════════════
+
+Describe any checks against exact diagonalization, DMRG, or published
+results.  Include convergence plots (energy vs.\ Monte Carlo steps,
+energy vs.\ variational parameter) as figures.
+
+We have benchmarked our Gutzwiller and Jastrow trial wavefunctions by comparing ground-state energy VMC results with exact-diagonalization results for systems up to $M=12$ sites and $N=12$ particles. In addition, we confirmed the optimal Gutzwiller parameter for several interaction strengths by digitizing Werner Krauth's Gutzwiller results from his paper [INCLUDE REFERENCE]. Below are the benchmarking graphs described above:
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.7\textwidth]{./figures/optimal_kappa_versus_interaction.png}
+  \caption{}
+  \label{fig:Krauth_kappa_vs_interaction}
+\end{figure}
+
+% \begin{figure}[H]
+%   \centering
+%   \includegraphics[width=0.7\textwidth]{../VMCBoseHubbard/analysis_scripts/figures/Krauth_comparison/energy_versus_kappa.pdf}
+%   \caption{}
+%   \label{fig:Krauth_E_vs_kappa}
+% \end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{./figures/L2_N2_energy_vs_interaction.png}
+  \caption{}
+  \label{fig:L2_N2_energy}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{./figures/L3_N3_energy_vs_interaction.png}
+  \caption{}
+  \label{fig:L3_N3_energy}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{./figures/L4_N2_energy_vs_interaction.png}
+  \caption{}
+  \label{fig:L4_N2_energy}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{./figures/L12_N12_density_density_correlation.png}
+  \caption{}
+  \label{fig:L12_N12_density_density_correlation}
+\end{figure}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Known Limitations and Future Work}
+% ══════════════════════════════════════════════════════════════════════════════
+
+\begin{itemize}
+  \item The Gutzwiller trial wavefunction does not take correlations between sites into account, causing it to fail in the high interaction (Mott insulating) regime
+\end{itemize}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section*{References}
+% ══════════════════════════════════════════════════════════════════════════════
+
+% \begin{thebibliography}{9}
+% \end{thebibliography}
+
+\end{document}

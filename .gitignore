@@ -42,3 +42,10 @@ Manifest.toml
 # Documentation
 **/documentation/**
 !documentation/documentation.pdf
+!documentation/documentation.tex
+!documentation/figures/
+!documentation/figures/optimal_kappa_versus_interaction.png
+!documentation/figures/L2_N2_energy_vs_interaction.png
+!documentation/figures/L3_N3_energy_vs_interaction.png
+!documentation/figures/L4_N2_energy_vs_interaction.png
+!documentation/figures/L12_N12_density_density_correlation.png
